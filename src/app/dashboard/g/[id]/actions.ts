@@ -8,6 +8,7 @@ import { createNotification } from "@/lib/notify";
 import { ensureAllHoldouts } from "@/lib/holdouts";
 import { regenerateTriviaBank } from "@/lib/trivia/regenerate";
 import { STARTER_POOL, CATEGORY_OF_TOPIC } from "@/lib/trivia/topics";
+import { HOLIDAY_POOL } from "@/lib/trivia/holiday";
 import { TRIVIA_POINTS } from "@/lib/scoring";
 import { normalize } from "@/lib/match";
 import { shuffle, partition, generateJoinCode } from "@/lib/utils";
@@ -1018,4 +1019,129 @@ export async function duplicateGroup(
 
   revalidatePath("/dashboard");
   redirect(`/dashboard/g/${newGroupId}?created=1`);
+}
+
+// ─── Trivia-only: category bank (group-level, team_id null) ───────────────────
+
+/** Set the trivia-only categories — a simple list, no sub-topics. Stored on
+ *  groups.trivia_categories. */
+export async function setTriviaOnlyCategories(input: {
+  groupId: string;
+  categories: string[];
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!input.groupId) return { ok: false, error: "Missing group." };
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { ok: false, error: "Sign in first." };
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const c of input.categories ?? []) {
+    const n = String(c ?? "").trim().slice(0, 40);
+    if (n && !seen.has(n.toLowerCase())) {
+      seen.add(n.toLowerCase());
+      clean.push(n);
+    }
+    if (clean.length >= 12) break;
+  }
+  await supabase
+    .from("groups")
+    .update({ trivia_categories: clean.length ? clean.map((name) => ({ name, custom: true })) : null })
+    .eq("id", input.groupId);
+  revalidatePath(`/dashboard/g/${input.groupId}`);
+  return { ok: true };
+}
+
+/** Build/refresh the group-level trivia bank (team_id null) from the chosen
+ *  categories, drawing from the holiday + curated pools. Replaces the existing
+ *  generated bank so the host can review it, then it's randomized at play. */
+export async function generateTriviaPool(input: {
+  groupId: string;
+  perCategory?: number;
+}): Promise<{ ok: boolean; added?: number; error?: string }> {
+  if (!input.groupId) return { ok: false, error: "Missing group." };
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { ok: false, error: "Sign in first." };
+
+  const { data: g } = await supabase
+    .from("groups")
+    .select("trivia_categories")
+    .eq("id", input.groupId)
+    .maybeSingle();
+  const cats = Array.isArray(g?.trivia_categories)
+    ? (g!.trivia_categories as { name?: string }[]).map((c) => String(c?.name ?? "").trim()).filter(Boolean)
+    : [];
+  if (!cats.length) return { ok: false, error: "Pick at least one category first." };
+
+  const per = Math.max(3, Math.min(30, input.perCategory ?? 12));
+  const combined = [...HOLIDAY_POOL, ...STARTER_POOL];
+  const rows: {
+    group_id: string;
+    team_id: null;
+    topic: string;
+    prompt: string;
+    correct_answer: string;
+    accepted_variants: string[];
+    point_value: number;
+    round_no: number;
+  }[] = [];
+  for (const cat of cats) {
+    const matches = shuffle(combined.filter((q) => q.category.toLowerCase() === cat.toLowerCase()));
+    for (const q of matches.slice(0, per)) {
+      rows.push({
+        group_id: input.groupId,
+        team_id: null,
+        topic: cat,
+        prompt: q.prompt,
+        correct_answer: q.answer,
+        accepted_variants: q.variants ?? [],
+        point_value: TRIVIA_POINTS,
+        round_no: 1,
+      });
+    }
+  }
+
+  await supabase.from("trivia_questions").delete().eq("group_id", input.groupId).is("team_id", null);
+  if (rows.length) {
+    const { error } = await supabase.from("trivia_questions").insert(rows);
+    if (error) return { ok: false, error: error.message };
+  }
+  revalidatePath(`/dashboard/g/${input.groupId}`);
+  return { ok: true, added: rows.length };
+}
+
+/** Add one question to the trivia-only bank (team_id null). */
+export async function addPoolQuestion(input: {
+  groupId: string;
+  category: string;
+  prompt: string;
+  correctAnswer: string;
+  variants: string[];
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!input.groupId) return { ok: false, error: "Missing group." };
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { ok: false, error: "Sign in first." };
+  const prompt = input.prompt.trim();
+  const correct = input.correctAnswer.trim();
+  if (!prompt || !correct) return { ok: false, error: "A question and answer are required." };
+  const { error } = await supabase.from("trivia_questions").insert({
+    group_id: input.groupId,
+    team_id: null,
+    topic: input.category.trim() || "Trivia",
+    prompt,
+    correct_answer: correct,
+    accepted_variants: cleanVariants(input.variants),
+    point_value: TRIVIA_POINTS,
+    round_no: 1,
+  });
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/dashboard/g/${input.groupId}`);
+  return { ok: true };
 }

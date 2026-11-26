@@ -632,18 +632,37 @@ export async function startTriviaOnlyGame(formData: FormData) {
   const stealsEnabled = Boolean((groupData as { steals_enabled?: boolean } | null)?.steals_enabled);
   if (teams.length === 0) redirect(`/dashboard/g/${groupId}`);
 
-  // Completely random: shuffle the whole curated pool and take a generous slice.
-  const pool: TriviaPoolItem[] = shuffle([...STARTER_POOL])
-    .slice(0, TRIVIA_ONLY_POOL_SIZE)
-    .map((q, i) => ({
-      id: `t${i}`,
-      topic: q.topic,
-      category: q.category ?? null,
-      prompt: q.prompt,
-      correct_answer: q.answer,
-      accepted_variants: q.variants ?? [],
-      point_value: TRIVIA_POINTS,
-    }));
+  // Prefer the group's reviewed category bank (team_id null); otherwise fall back
+  // to the whole curated pool. Either way, shuffle for a random order.
+  const { data: bankRows } = await supabase
+    .from("trivia_questions")
+    .select("topic, prompt, correct_answer, accepted_variants")
+    .eq("group_id", groupId)
+    .is("team_id", null);
+  const bank = bankRows ?? [];
+  const pool: TriviaPoolItem[] = bank.length
+    ? shuffle([...bank])
+        .slice(0, TRIVIA_ONLY_POOL_SIZE)
+        .map((q, i) => ({
+          id: `t${i}`,
+          topic: (q.topic as string) ?? "Trivia",
+          category: (q.topic as string) ?? null,
+          prompt: q.prompt as string,
+          correct_answer: q.correct_answer as string,
+          accepted_variants: (q.accepted_variants as string[]) ?? [],
+          point_value: TRIVIA_POINTS,
+        }))
+    : shuffle([...STARTER_POOL])
+        .slice(0, TRIVIA_ONLY_POOL_SIZE)
+        .map((q, i) => ({
+          id: `t${i}`,
+          topic: q.topic,
+          category: q.category ?? null,
+          prompt: q.prompt,
+          correct_answer: q.answer,
+          accepted_variants: q.variants ?? [],
+          point_value: TRIVIA_POINTS,
+        }));
 
   // Back-and-forth: teams alternate; each team's members rotate the spotlight.
   const membersByTeam = new Map<string, { id: string; display_name: string }[]>();

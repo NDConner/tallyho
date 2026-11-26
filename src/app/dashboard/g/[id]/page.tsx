@@ -26,6 +26,8 @@ import { startTriviaOnlyGame } from "@/app/play/actions";
 import { DuplicateDialog } from "@/components/DuplicateDialog";
 import { FeudSubjectEditor } from "@/components/FeudSubjectEditor";
 import { GameFormatEditor } from "@/components/GameFormatEditor";
+import { TriviaCategoryPicker } from "@/components/TriviaCategoryPicker";
+import { TriviaPoolManager } from "@/components/TriviaPoolManager";
 import { KnownPlayerAdder } from "@/components/KnownPlayerAdder";
 import { isAnswersLocked, lockReason } from "@/lib/lock";
 import { normalizeFeudSubject } from "@/lib/feud/subjects";
@@ -362,6 +364,232 @@ export default async function GroupPage({
             <GroupAdmin groupId={group.id} name={group.name} />
           </div>
         </section>
+      </div>
+    );
+  }
+
+  // ── Trivia-only setup ───────────────────────────────────────────────────────
+  // No feud questions, no member fill-out — just categories, a reviewable bank,
+  // teams, and host. (feud_ratio 0 = trivia only.)
+  if (gameFormat.feudRatio === 0) {
+    const triviaCats = Array.isArray((group as unknown as { trivia_categories?: unknown }).trivia_categories)
+      ? (group as unknown as { trivia_categories: { name?: string }[] }).trivia_categories
+          .map((c) => String(c?.name ?? "").trim())
+          .filter(Boolean)
+      : [];
+    const { data: poolRows } = await supabase
+      .from("trivia_questions")
+      .select("id, topic, prompt, correct_answer, accepted_variants")
+      .eq("group_id", id)
+      .is("team_id", null)
+      .order("created_at");
+    const poolQuestions = (poolRows ?? []).map((q) => ({
+      id: q.id as string,
+      category: (q.topic as string) ?? "Trivia",
+      prompt: q.prompt as string,
+      correct_answer: q.correct_answer as string,
+      accepted_variants: (q.accepted_variants as string[]) ?? [],
+    }));
+    const canHost = teams.length > 0 && players.length > 0;
+
+    return (
+      <div className="mx-auto max-w-3xl">
+        <div className="flex items-center justify-between gap-3">
+          <Link href="/dashboard" className="text-sm text-cream/50 hover:text-cream">
+            ← All groups
+          </Link>
+          <Link href="/me" className="text-sm text-cream/50 hover:text-cream">
+            🏠 My home
+          </Link>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="font-display text-4xl font-black">{group.name}</h1>
+              <span className="chip cursor-default border border-cyan/30 text-xs text-cyan">🎲 trivia only</span>
+            </div>
+            <p className="mt-1 text-sm text-cream/55">
+              {CATEGORY_LABELS[group.category] ?? group.category} · no one fills anything out — just add
+              players and host
+            </p>
+            <GroupAdmin groupId={group.id} name={group.name} />
+            <GameSchedule
+              groupId={group.id}
+              gameDate={group.scheduled_time}
+              answerDeadline={deadlineIso}
+            />
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <div className="label">Join code</div>
+              <div className="font-mono text-2xl font-bold tracking-[0.3em] text-cream">{group.join_code}</div>
+            </div>
+            <CopyButton text={link} label="Copy link" className="text-sm" />
+          </div>
+        </div>
+
+        {resumable && (
+          <section className="card mt-6 border-gold/50 bg-gold/10 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="font-display text-lg font-bold">🎮 Game in progress</h2>
+                <p className="mt-1 text-sm text-cream/70">Jump back in right where you left off.</p>
+              </div>
+              <a href={`/play/${resumable.id}`} className="btn btn-primary whitespace-nowrap text-sm">
+                ▶ Resume game
+              </a>
+            </div>
+          </section>
+        )}
+
+        <div className="mt-6 space-y-6">
+          {/* host — front and center */}
+          <section className="card border-magenta/30 bg-magenta/5 p-5">
+            <h2 className="font-display text-lg font-bold">▶ Host the trivia game</h2>
+            {canHost ? (
+              <>
+                <p className="mt-1 text-sm text-cream/60">
+                  Random questions from your categories, teams go back and forth, {2} points each, first
+                  to your target wins.
+                </p>
+                <form action={startTriviaOnlyGame} className="mt-3 flex flex-wrap items-center gap-2">
+                  <input type="hidden" name="groupId" value={group.id} />
+                  <label className="text-sm text-cream/60" htmlFor="winTarget">
+                    First to
+                  </label>
+                  <select id="winTarget" name="winTarget" defaultValue="30" className="input w-auto">
+                    <option value="20">20 points</option>
+                    <option value="30">30 points</option>
+                    <option value="40">40 points</option>
+                    <option value="50">50 points</option>
+                  </select>
+                  <button type="submit" className="btn btn-primary text-sm">
+                    ▶ Start trivia game
+                  </button>
+                </form>
+                {poolQuestions.length === 0 && (
+                  <p className="mt-2 text-xs text-gold">
+                    Tip: generate your questions below first, so you play your categories (otherwise it
+                    falls back to a general mix).
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="mt-1 text-sm text-cream/55">Add players to your teams below, then you can start.</p>
+            )}
+          </section>
+
+          {/* categories */}
+          <section className="card p-5">
+            <h2 className="font-display text-lg font-bold">🗂️ Trivia categories</h2>
+            <p className="mt-1 text-sm text-cream/55">
+              Pick the categories — questions are random within them, no sub-topics.
+            </p>
+            <div className="mt-3">
+              <TriviaCategoryPicker groupId={group.id} initial={triviaCats} />
+            </div>
+          </section>
+
+          {/* questions */}
+          <section className="card p-5">
+            <h2 className="font-display text-lg font-bold">📝 Trivia questions</h2>
+            <p className="mt-1 text-sm text-cream/55">
+              Generate from your categories, then test them — edit, add, or remove anything. They&apos;re
+              shuffled when you host.
+            </p>
+            <div className="mt-3">
+              <TriviaPoolManager groupId={group.id} questions={poolQuestions} categories={triviaCats} />
+            </div>
+          </section>
+
+          {/* teams & players */}
+          <section className="card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold">Teams &amp; players</h2>
+              <div className="flex items-center gap-3">
+                <span className="text-sm text-cream/50">{players.length} players</span>
+                {teams.length > 1 && players.length > 0 && (
+                  <form action={reshuffleTeams}>
+                    <input type="hidden" name="groupId" value={group.id} />
+                    <button type="submit" className="btn btn-ghost text-xs">
+                      🔀 Reshuffle
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+            <p className="mt-1 text-xs text-cream/45">
+              No one answers anything before the game — just make sure everyone&apos;s on a team.
+            </p>
+            <RosterEditor groupId={group.id} members={players} teams={teams} linkedEmail={linkedEmail} />
+            <form action={addMember} className="mt-4 flex flex-wrap items-end gap-2">
+              <input type="hidden" name="groupId" value={group.id} />
+              <div className="flex-1">
+                <label className="label" htmlFor="new-member-trivia">
+                  Add a player
+                </label>
+                <input
+                  id="new-member-trivia"
+                  name="name"
+                  className="input mt-1"
+                  placeholder="New player's name"
+                  maxLength={40}
+                  required
+                />
+              </div>
+              <select name="teamId" className="input w-auto" defaultValue="">
+                <option value="">Balance automatically</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+              <button type="submit" className="btn btn-ghost">
+                Add
+              </button>
+            </form>
+          </section>
+
+          {group.status === "live" && (
+            <section className="card border-magenta/30 bg-magenta/5 p-5">
+              <h2 className="font-display text-lg font-bold">🏁 Wrap up game night</h2>
+              <p className="mt-1 text-sm text-cream/55">
+                Done playing? Close it out — the group moves to closed with the recap.
+              </p>
+              <form action={closeOutGame} className="mt-3">
+                <input type="hidden" name="groupId" value={group.id} />
+                <button type="submit" className="btn btn-primary text-sm">
+                  🏁 Close out game night
+                </button>
+              </form>
+            </section>
+          )}
+
+          {lastDoneGame && (
+            <section className="card p-5">
+              <h2 className="font-display text-lg font-bold">Last game recap</h2>
+              <a href={`/recap/${lastDoneGame.id}`} className="btn btn-secondary mt-3 text-sm">
+                🎬 Open recap
+              </a>
+            </section>
+          )}
+
+          <section className="card p-5">
+            <h2 className="font-display text-lg font-bold">🎛️ Game format</h2>
+            <p className="mt-1 text-sm text-cream/55">
+              Trivia only right now. Switch to feud + trivia, or toggle steals, any time.
+            </p>
+            <div className="mt-3">
+              <GameFormatEditor groupId={group.id} initial={gameFormat} />
+            </div>
+          </section>
+
+          <section className="card p-5">
+            <DuplicateDialog groupId={group.id} groupName={group.name} />
+          </section>
+        </div>
       </div>
     );
   }
