@@ -9,6 +9,7 @@ import { ensureAllHoldouts } from "@/lib/holdouts";
 import { regenerateTriviaBank } from "@/lib/trivia/regenerate";
 import { STARTER_POOL, CATEGORY_OF_TOPIC } from "@/lib/trivia/topics";
 import { HOLIDAY_POOL } from "@/lib/trivia/holiday";
+import { aiPoolQuestions } from "@/lib/trivia/ai-pool";
 import { TRIVIA_POINTS } from "@/lib/scoring";
 import { normalize } from "@/lib/match";
 import { shuffle, partition, generateJoinCode } from "@/lib/utils";
@@ -1078,7 +1079,9 @@ export async function setTriviaPicker(input: {
 export async function generateTriviaPool(input: {
   groupId: string;
   perCategory?: number;
-}): Promise<{ ok: boolean; added?: number; error?: string }> {
+  difficulty?: number; // 1 (easiest) .. 5 (hardest), default 3
+  guidance?: string; // host comment to steer the AI, e.g. "include Old Testament"
+}): Promise<{ ok: boolean; added?: number; usedAI?: boolean; error?: string }> {
   if (!input.groupId) return { ok: false, error: "Missing group." };
   const supabase = await createSupabaseServerClient();
   const {
@@ -1097,8 +1100,10 @@ export async function generateTriviaPool(input: {
   if (!cats.length) return { ok: false, error: "Pick at least one category first." };
 
   const per = Math.max(3, Math.min(30, input.perCategory ?? 12));
-  const combined = [...HOLIDAY_POOL, ...STARTER_POOL];
-  const rows: {
+  const difficulty = Math.max(1, Math.min(5, Math.round(input.difficulty ?? 3)));
+  const guidance = (input.guidance ?? "").slice(0, 500);
+
+  type Row = {
     group_id: string;
     team_id: null;
     topic: string;
@@ -1107,27 +1112,50 @@ export async function generateTriviaPool(input: {
     accepted_variants: string[];
     point_value: number;
     round_no: number;
-  }[] = [];
-  const seen = new Set<string>(); // de-dup by prompt across all categories
-  for (const cat of cats) {
-    const matches = shuffle(combined.filter((q) => q.category.toLowerCase() === cat.toLowerCase()));
-    let taken = 0;
-    for (const q of matches) {
-      if (taken >= per) break;
-      const key = q.prompt.trim().toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
+  };
+  const rows: Row[] = [];
+  let usedAI = false;
+
+  // Prefer AI (honors difficulty + the host's comment); fall back to the curated
+  // pool when there's no API key or the model fails.
+  const ai = await aiPoolQuestions(cats, per, difficulty, guidance);
+  if (ai && ai.length) {
+    usedAI = true;
+    for (const q of ai) {
       rows.push({
         group_id: input.groupId,
         team_id: null,
-        topic: cat,
+        topic: q.category,
         prompt: q.prompt,
         correct_answer: q.answer,
-        accepted_variants: q.variants ?? [],
+        accepted_variants: q.variants,
         point_value: TRIVIA_POINTS,
         round_no: 1,
       });
-      taken++;
+    }
+  } else {
+    const combined = [...HOLIDAY_POOL, ...STARTER_POOL];
+    const seen = new Set<string>(); // de-dup by prompt across all categories
+    for (const cat of cats) {
+      const matches = shuffle(combined.filter((q) => q.category.toLowerCase() === cat.toLowerCase()));
+      let taken = 0;
+      for (const q of matches) {
+        if (taken >= per) break;
+        const key = q.prompt.trim().toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({
+          group_id: input.groupId,
+          team_id: null,
+          topic: cat,
+          prompt: q.prompt,
+          correct_answer: q.answer,
+          accepted_variants: q.variants ?? [],
+          point_value: TRIVIA_POINTS,
+          round_no: 1,
+        });
+        taken++;
+      }
     }
   }
 
@@ -1137,7 +1165,7 @@ export async function generateTriviaPool(input: {
     if (error) return { ok: false, error: error.message };
   }
   revalidatePath(`/dashboard/g/${input.groupId}`);
-  return { ok: true, added: rows.length };
+  return { ok: true, added: rows.length, usedAI };
 }
 
 /** Add one question to the trivia-only bank (team_id null). */
