@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { setTriviaOnlyCategories } from "@/app/dashboard/g/[id]/actions";
+import { setTriviaOnlyCategories, setTriviaPicker } from "@/app/dashboard/g/[id]/actions";
 
 const SUGGESTED = [
   "Bible",
@@ -15,16 +15,31 @@ const SUGGESTED = [
   "Literature",
 ];
 
-/** Simple category list for trivia-only games — no sub-topics. Random questions
- *  are drawn from whatever categories are here. Saves on every change. */
-export function TriviaCategoryPicker({ groupId, initial }: { groupId: string; initial: string[] }) {
+const PICKERS: { key: string; label: string }[] = [
+  { key: "host", label: "🎛️ I pick" },
+  { key: "captains", label: "🎖️ Captains pick" },
+  { key: "random", label: "🎲 Random" },
+];
+
+/** Trivia-only: who picks the categories, and the category list itself (no
+ *  sub-topics). Random questions are drawn from whatever categories are here. */
+export function TriviaCategoryPicker({
+  groupId,
+  initial,
+  picker: initialPicker,
+}: {
+  groupId: string;
+  initial: string[];
+  picker: string;
+}) {
   const router = useRouter();
   const [cats, setCats] = useState<string[]>(initial);
+  const [picker, setPicker] = useState(initialPicker);
   const [custom, setCustom] = useState("");
   const [pending, start] = useTransition();
   const [saved, setSaved] = useState(false);
 
-  function persist(next: string[]) {
+  function persistCats(next: string[]) {
     setCats(next);
     setSaved(false);
     start(async () => {
@@ -36,15 +51,60 @@ export function TriviaCategoryPicker({ groupId, initial }: { groupId: string; in
   function add(name: string) {
     const n = name.trim();
     if (!n || cats.some((c) => c.toLowerCase() === n.toLowerCase())) return;
-    persist([...cats, n]);
+    persistCats([...cats, n]);
   }
   function remove(name: string) {
-    persist(cats.filter((c) => c !== name));
+    persistCats(cats.filter((c) => c !== name));
+  }
+  function setWho(p: string) {
+    setPicker(p);
+    start(async () => {
+      await setTriviaPicker({ groupId, picker: p });
+      router.refresh();
+    });
+  }
+  function surprise() {
+    const pick = [...SUGGESTED].sort(() => Math.random() - 0.5).slice(0, 3);
+    persistCats(pick);
   }
 
   return (
     <div>
+      {/* who picks */}
+      <div className="label mb-1.5">Who picks the categories?</div>
       <div className="flex flex-wrap gap-1.5">
+        {PICKERS.map((p) => (
+          <button
+            key={p.key}
+            type="button"
+            onClick={() => setWho(p.key)}
+            disabled={pending}
+            className={
+              "rounded-lg border px-3 py-1.5 text-xs font-semibold transition " +
+              (picker === p.key
+                ? "border-magenta bg-magenta/20 text-cream"
+                : "border-white/15 bg-white/5 text-cream/70 hover:border-cyan")
+            }
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+
+      {picker === "captains" && (
+        <p className="mt-2 rounded-lg bg-cyan/10 px-3 py-2 text-xs text-cyan">
+          🎖️ Each captain picks a category from their phone when they join. Set a starting list below
+          too if you want — you can always override.
+        </p>
+      )}
+      {picker === "random" && (
+        <button onClick={surprise} disabled={pending} className="btn btn-secondary mt-2 text-xs">
+          🎲 Surprise me — pick 3 at random
+        </button>
+      )}
+
+      {/* the category list */}
+      <div className="mt-4 flex flex-wrap gap-1.5">
         {cats.length === 0 && (
           <span className="text-sm text-cream/45">No categories yet — add a few below.</span>
         )}

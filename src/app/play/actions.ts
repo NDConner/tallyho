@@ -639,7 +639,14 @@ export async function startTriviaOnlyGame(formData: FormData) {
     .select("topic, prompt, correct_answer, accepted_variants")
     .eq("group_id", groupId)
     .is("team_id", null);
-  const bank = bankRows ?? [];
+  // De-dup the bank by prompt so the same question can never repeat in a game.
+  const seenPrompt = new Set<string>();
+  const bank = (bankRows ?? []).filter((q) => {
+    const key = String(q.prompt ?? "").trim().toLowerCase();
+    if (!key || seenPrompt.has(key)) return false;
+    seenPrompt.add(key);
+    return true;
+  });
   const pool: TriviaPoolItem[] = bank.length
     ? shuffle([...bank])
         .slice(0, TRIVIA_ONLY_POOL_SIZE)

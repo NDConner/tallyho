@@ -1053,6 +1053,25 @@ export async function setTriviaOnlyCategories(input: {
   return { ok: true };
 }
 
+/** Who picks the trivia categories: captains | host | random. Stored on
+ *  groups.trivia_picker (shared with the feud topic-picker setting). */
+export async function setTriviaPicker(input: {
+  groupId: string;
+  picker: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!input.groupId) return { ok: false, error: "Missing group." };
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { ok: false, error: "Sign in first." };
+  const picker = ["captains", "host", "random"].includes(input.picker) ? input.picker : "host";
+  const { error } = await supabase.from("groups").update({ trivia_picker: picker }).eq("id", input.groupId);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/dashboard/g/${input.groupId}`);
+  return { ok: true };
+}
+
 /** Build/refresh the group-level trivia bank (team_id null) from the chosen
  *  categories, drawing from the holiday + curated pools. Replaces the existing
  *  generated bank so the host can review it, then it's randomized at play. */
@@ -1089,9 +1108,15 @@ export async function generateTriviaPool(input: {
     point_value: number;
     round_no: number;
   }[] = [];
+  const seen = new Set<string>(); // de-dup by prompt across all categories
   for (const cat of cats) {
     const matches = shuffle(combined.filter((q) => q.category.toLowerCase() === cat.toLowerCase()));
-    for (const q of matches.slice(0, per)) {
+    let taken = 0;
+    for (const q of matches) {
+      if (taken >= per) break;
+      const key = q.prompt.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
       rows.push({
         group_id: input.groupId,
         team_id: null,
@@ -1102,6 +1127,7 @@ export async function generateTriviaPool(input: {
         point_value: TRIVIA_POINTS,
         round_no: 1,
       });
+      taken++;
     }
   }
 

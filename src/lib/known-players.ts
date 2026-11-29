@@ -33,13 +33,14 @@ export async function getKnownPlayers(hostUserId: string): Promise<KnownPlayer[]
   }
   if (!byUser.size) return [];
 
-  const out: KnownPlayer[] = [];
-  await Promise.all(
-    [...byUser.entries()].map(async ([userId, name]) => {
-      const { data } = await admin.auth.admin.getUserById(userId);
-      out.push({ userId, name, email: data?.user?.email ?? null });
-    }),
-  );
+  // One listUsers call instead of N getUserById round-trips.
+  const { data: list } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 });
+  const emailById = new Map((list?.users ?? []).map((u) => [u.id, u.email ?? null]));
+  const out: KnownPlayer[] = [...byUser.entries()].map(([userId, name]) => ({
+    userId,
+    name,
+    email: emailById.get(userId) ?? null,
+  }));
   out.sort((a, b) => a.name.localeCompare(b.name));
   return out;
 }

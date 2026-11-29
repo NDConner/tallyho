@@ -123,13 +123,11 @@ export default async function GroupPage({
   ];
   const emailByUserId = new Map<string, string>();
   if (claimedUserIds.length) {
+    // One listUsers call instead of N getUserById round-trips (much faster).
     const admin = createSupabaseAdminClient();
-    await Promise.all(
-      claimedUserIds.map(async (uid) => {
-        const { data } = await admin.auth.admin.getUserById(uid);
-        if (data?.user?.email) emailByUserId.set(uid, data.user.email);
-      }),
-    );
+    const { data: list } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 });
+    const want = new Set(claimedUserIds);
+    for (const u of list?.users ?? []) if (want.has(u.id) && u.email) emailByUserId.set(u.id, u.email);
   }
   const requireLogin = Boolean((group as unknown as { require_member_login?: boolean }).require_member_login);
 
@@ -182,7 +180,6 @@ export default async function GroupPage({
     .maybeSingle();
 
   const link = joinLink(group, appUrl());
-  const hostReady = (assignCount ?? 0) > 0 && (triviaCount ?? 0) > 0;
   // Answers lock when the host locks (status past "setup") OR the deadline passes.
   const deadlineIso = (group as Group & { answer_deadline: string | null }).answer_deadline ?? null;
   const answersLocked = isAnswersLocked(group);
@@ -190,11 +187,19 @@ export default async function GroupPage({
   const deadlinePretty = prettyDeadline(deadlineIso);
   const feudSubject = normalizeFeudSubject((group as unknown as { feud_subject?: unknown }).feud_subject);
   const gFmt = group as unknown as { feud_ratio?: number; trivia_picker?: string; steals_enabled?: boolean };
+  const rawRatio = gFmt.feud_ratio;
   const gameFormat = {
-    feudRatio: Math.max(1, Math.min(100, Number(gFmt.feud_ratio ?? 50) || 50)),
+    // Keep a real 0 (trivia-only) — never let `|| 50` or Math.max(1) swallow it.
+    feudRatio:
+      typeof rawRatio === "number" && Number.isFinite(rawRatio)
+        ? Math.max(0, Math.min(100, Math.round(rawRatio)))
+        : 50,
     triviaPicker: (gFmt.trivia_picker === "host" ? "host" : "captains") as "captains" | "host",
     stealsEnabled: Boolean(gFmt.steals_enabled),
   };
+  const triviaPickerRaw = (gFmt.trivia_picker as string) || "captains"; // captains | host | random
+  const hasTrivia = gameFormat.feudRatio < 100; // feud-only (100) needs no trivia bank
+  const hostReady = (assignCount ?? 0) > 0 && (!hasTrivia || (triviaCount ?? 0) > 0);
 
   // Per-member fill-out progress. What a member owes depends on type:
   //   consensus — all of them except their one holdout
@@ -270,19 +275,24 @@ export default async function GroupPage({
     questions: (triviaQRows ?? []).filter((x) => x.team_id === t.id),
   }));
 
-  const steps = [
-    { n: 1, label: "Add feud questions", done: totalQuestions > 0, detail: `${totalQuestions} authored` },
+  // Steps adapt to the format: trivia steps only show when the game has trivia.
+  const stepDefs = [
+    { label: "Add feud questions", done: totalQuestions > 0, detail: `${totalQuestions} authored` },
     {
-      n: 2,
       label: "Members answer their questions",
       done: players.length > 0 && doneCount >= players.length,
       detail: `${doneCount}/${players.length} finished`,
     },
-    { n: 3, label: "Captains pick trivia topics", done: (topicCount ?? 0) > 0, detail: `${topicCount ?? 0} chosen` },
-    { n: 4, label: "Generate the trivia bank", done: (triviaCount ?? 0) > 0, detail: `${triviaCount ?? 0} questions` },
-    { n: 5, label: "Host the live game", done: false, detail: hostReady ? "ready to host!" : "" },
+    ...(hasTrivia
+      ? [
+          { label: "Captains pick trivia topics", done: (topicCount ?? 0) > 0, detail: `${topicCount ?? 0} chosen` },
+          { label: "Generate the trivia bank", done: (triviaCount ?? 0) > 0, detail: `${triviaCount ?? 0} questions` },
+        ]
+      : []),
+    { label: "Host the live game", done: false, detail: hostReady ? "ready to host!" : "" },
   ];
-  const nextStepN = steps.find((s) => !s.done)?.n ?? 5;
+  const steps = stepDefs.map((s, i) => ({ ...s, n: i + 1 }));
+  const nextStepN = steps.find((s) => !s.done)?.n ?? steps.length;
 
   // ── Closed game night ──────────────────────────────────────────────────────
   // A finished group reads as "closed": recap + duplicate + reopen, no live-game
@@ -444,6 +454,18 @@ export default async function GroupPage({
         )}
 
         <div className="mt-6 space-y-6">
+          {/* game format — up top, so you pick the kind of game first */}
+          <section className="card p-5">
+            <h2 className="font-display text-lg font-bold">🎛️ Game format</h2>
+            <p className="mt-1 text-sm text-cream/55">
+              Trivia only right now — no feud questions, nobody fills anything out. Switch to feud +
+              trivia, or toggle steals, any time.
+            </p>
+            <div className="mt-3">
+              <GameFormatEditor groupId={group.id} initial={gameFormat} />
+            </div>
+          </section>
+
           {/* host — front and center */}
           <section className="card border-magenta/30 bg-magenta/5 p-5">
             <h2 className="font-display text-lg font-bold">▶ Host the trivia game</h2>
@@ -487,7 +509,7 @@ export default async function GroupPage({
               Pick the categories — questions are random within them, no sub-topics.
             </p>
             <div className="mt-3">
-              <TriviaCategoryPicker groupId={group.id} initial={triviaCats} />
+              <TriviaCategoryPicker groupId={group.id} initial={triviaCats} picker={triviaPickerRaw} />
             </div>
           </section>
 
@@ -577,16 +599,6 @@ export default async function GroupPage({
           )}
 
           <section className="card p-5">
-            <h2 className="font-display text-lg font-bold">🎛️ Game format</h2>
-            <p className="mt-1 text-sm text-cream/55">
-              Trivia only right now. Switch to feud + trivia, or toggle steals, any time.
-            </p>
-            <div className="mt-3">
-              <GameFormatEditor groupId={group.id} initial={gameFormat} />
-            </div>
-          </section>
-
-          <section className="card p-5">
             <DuplicateDialog groupId={group.id} groupName={group.name} />
           </section>
         </div>
@@ -650,6 +662,18 @@ export default async function GroupPage({
       <div className="mt-8 grid gap-6 lg:grid-cols-3">
         {/* left: readiness + roster */}
         <div className="space-y-6 lg:col-span-2">
+          {/* game format — up top: pick the kind of game first, the rest adapts */}
+          <section className="card p-5">
+            <h2 className="font-display text-lg font-bold">🎛️ Game format</h2>
+            <p className="mt-1 text-sm text-cream/55">
+              Feud + trivia, feud only, or trivia only — plus who picks trivia topics and whether
+              missed questions can be stolen. The setup below adapts to what you choose.
+            </p>
+            <div className="mt-3">
+              <GameFormatEditor groupId={group.id} initial={gameFormat} />
+            </div>
+          </section>
+
           {/* resume an in-progress game (survives an accidental exit or closed tab) */}
           {resumable && (
             <section className="card border-gold/50 bg-gold/10 p-5">
@@ -788,18 +812,6 @@ export default async function GroupPage({
             </p>
             <div className="mt-3">
               <FeudSubjectEditor groupId={group.id} initial={feudSubject} />
-            </div>
-          </section>
-
-          {/* game format: feud/trivia blend, who picks trivia topics, steals */}
-          <section className="card p-5">
-            <h2 className="font-display text-lg font-bold">🎛️ Game format</h2>
-            <p className="mt-1 text-sm text-cream/55">
-              Set the feud-to-trivia blend, who picks trivia topics, and whether missed questions can
-              be stolen. This applies when you start the main live game.
-            </p>
-            <div className="mt-3">
-              <GameFormatEditor groupId={group.id} initial={gameFormat} />
             </div>
           </section>
 
