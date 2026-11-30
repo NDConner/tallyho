@@ -8,6 +8,7 @@ import {
   updateTrivia,
   deleteTrivia,
 } from "@/app/dashboard/g/[id]/actions";
+import { difficultyTier, DIFFICULTY_MIN, DIFFICULTY_MAX, DIFFICULTY_DEFAULT } from "@/lib/trivia/difficulty";
 
 interface Q {
   id: string;
@@ -17,7 +18,10 @@ interface Q {
   accepted_variants: string[];
 }
 
-const DIFF_LABELS = ["", "Very easy", "Easy", "Medium", "Hard", "Very hard"];
+interface Cat {
+  name: string;
+  guidance: string;
+}
 
 export function TriviaPoolManager({
   groupId,
@@ -26,22 +30,26 @@ export function TriviaPoolManager({
 }: {
   groupId: string;
   questions: Q[];
-  categories: string[];
+  categories: Cat[];
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [revealed, setRevealed] = useState(false);
-  const [difficulty, setDifficulty] = useState(3);
-  const [guidance, setGuidance] = useState("");
+  const [difficulty, setDifficulty] = useState(DIFFICULTY_DEFAULT);
+  const [guidanceByCat, setGuidanceByCat] = useState<Record<string, string>>({});
+  const [showGuide, setShowGuide] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftPrompt, setDraftPrompt] = useState("");
   const [draftAnswer, setDraftAnswer] = useState("");
   const [adding, setAdding] = useState(false);
-  const [newCat, setNewCat] = useState(categories[0] ?? "");
+  const [newCat, setNewCat] = useState(categories[0]?.name ?? "");
   const [newPrompt, setNewPrompt] = useState("");
   const [newAnswer, setNewAnswer] = useState("");
+
+  const catNames = categories.map((c) => c.name);
+  const guidanceFor = (c: Cat) => guidanceByCat[c.name] ?? c.guidance;
 
   // Group by category (topic field holds the category for trivia-only).
   const byCat = new Map<string, Q[]>();
@@ -51,22 +59,21 @@ export function TriviaPoolManager({
     byCat.set(q.category, arr);
   }
 
-  function run(targetDifficulty: number) {
-    const d = Math.max(1, Math.min(5, targetDifficulty));
-    setDifficulty(d);
+  function generate() {
     setNote(null);
+    const guidance = Object.fromEntries(categories.map((c) => [c.name, guidanceFor(c)]));
     start(async () => {
-      const res = await generateTriviaPool({ groupId, difficulty: d, guidance });
+      const res = await generateTriviaPool({ groupId, difficulty, guidanceByCategory: guidance });
       if (!res.ok) {
         setNote(res.error ?? "Couldn't generate.");
         return;
       }
       if ((res.added ?? 0) === 0) {
         setNote("No curated questions matched these categories — add an API key for AI, or add questions below.");
-      } else if (!res.usedAI && (d !== 3 || guidance.trim())) {
-        setNote("Used the built-in question set. To apply difficulty + your comment, set ANTHROPIC_API_KEY on the server.");
-      } else if (res.usedAI) {
-        setNote(`✨ AI wrote ${res.added} questions at “${DIFF_LABELS[d]}” difficulty.`);
+      } else if (!res.usedAI) {
+        setNote("Used the built-in question set (no AI key on the server), so difficulty + comments weren't applied.");
+      } else {
+        setNote(`✨ AI wrote ${res.added} questions at “${difficultyTier(difficulty)}” difficulty.`);
       }
       router.refresh();
     });
@@ -92,7 +99,7 @@ export function TriviaPoolManager({
     const answer = newAnswer.trim();
     if (!prompt || !answer) return;
     start(async () => {
-      await addPoolQuestion({ groupId, category: newCat || categories[0] || "Trivia", prompt, correctAnswer: answer, variants: [] });
+      await addPoolQuestion({ groupId, category: newCat || catNames[0] || "Trivia", prompt, correctAnswer: answer, variants: [] });
       setNewPrompt("");
       setNewAnswer("");
       setAdding(false);
@@ -102,27 +109,64 @@ export function TriviaPoolManager({
 
   return (
     <div>
-      {/* AI generation controls */}
+      {/* generation controls */}
       <div className="rounded-xl border border-white/10 bg-white/5 p-3">
-        <label className="label">Tell the AI what to adjust (optional)</label>
-        <textarea
-          value={guidance}
-          onChange={(e) => setGuidance(e.target.value)}
-          maxLength={500}
-          placeholder="e.g. For Bible, don't make it all about Jesus — include Old Testament. Keep them family-friendly."
-          className="input mt-1 min-h-[52px] resize-y text-sm"
+        {/* difficulty bar */}
+        <div className="flex items-center justify-between">
+          <span className="label">Difficulty</span>
+          <span className="text-xs font-semibold text-cream">
+            {difficultyTier(difficulty)} <span className="text-cream/45">· {difficulty}/{DIFFICULTY_MAX}</span>
+          </span>
+        </div>
+        <input
+          type="range"
+          min={DIFFICULTY_MIN}
+          max={DIFFICULTY_MAX}
+          step={1}
+          value={difficulty}
+          onChange={(e) => setDifficulty(Number(e.target.value))}
+          className="mt-1.5 w-full accent-magenta"
         />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button onClick={() => run(difficulty)} disabled={pending || categories.length === 0} className="btn btn-secondary text-sm">
-            {pending ? "Generating…" : questions.length ? "⚡ Regenerate" : "⚡ Generate questions"}
+        <div className="flex justify-between text-[0.65rem] text-cream/40">
+          <span>Very easy</span>
+          <span>Very hard</span>
+        </div>
+
+        {/* per-category guidance */}
+        {categories.length > 0 && (
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setShowGuide((s) => !s)}
+              className="text-xs font-semibold text-cyan hover:text-cream"
+            >
+              {showGuide ? "▾ Hide per-category guidance" : "▸ Guide the AI per category"}
+            </button>
+            {showGuide && (
+              <div className="mt-2 space-y-2">
+                {categories.map((c) => (
+                  <div key={c.name}>
+                    <label className="text-xs font-semibold text-cream/70">{c.name}</label>
+                    <textarea
+                      value={guidanceFor(c)}
+                      onChange={(e) => setGuidanceByCat((g) => ({ ...g, [c.name]: e.target.value }))}
+                      maxLength={500}
+                      className="input mt-1 min-h-[48px] resize-y text-sm"
+                    />
+                  </div>
+                ))}
+                <p className="text-[0.7rem] text-cream/40">
+                  These steer the AI — e.g. Bible comes pre-set to include the Old Testament. Edit freely.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="mt-3">
+          <button onClick={generate} disabled={pending || categories.length === 0} className="btn btn-secondary text-sm">
+            {pending ? "Generating…" : questions.length ? "⚡ Regenerate questions" : "⚡ Generate questions"}
           </button>
-          <button onClick={() => run(difficulty + 1)} disabled={pending || difficulty >= 5} className="btn btn-ghost text-sm" title="Regenerate a notch harder">
-            🔥 Harder
-          </button>
-          <button onClick={() => run(difficulty - 1)} disabled={pending || difficulty <= 1} className="btn btn-ghost text-sm" title="Regenerate a notch easier">
-            🧊 Easier
-          </button>
-          <span className="text-xs text-cream/50">Difficulty: {DIFF_LABELS[difficulty]}</span>
         </div>
         {note && <p className="mt-2 text-xs text-cream/60">{note}</p>}
       </div>
@@ -145,8 +189,8 @@ export function TriviaPoolManager({
       {adding && (
         <div className="mt-3 space-y-2 rounded-xl border border-magenta/30 p-3">
           <select value={newCat} onChange={(e) => setNewCat(e.target.value)} className="input w-auto text-sm">
-            {categories.length === 0 && <option value="">(add a category first)</option>}
-            {categories.map((c) => (
+            {catNames.length === 0 && <option value="">(add a category first)</option>}
+            {catNames.map((c) => (
               <option key={c} value={c}>
                 {c}
               </option>
@@ -167,10 +211,9 @@ export function TriviaPoolManager({
 
       {questions.length === 0 ? (
         <p className="mt-4 rounded-xl bg-white/5 p-4 text-sm text-cream/55">
-          No questions yet. Add a comment above if you like, then hit{" "}
-          <span className="font-semibold text-cream">Generate questions</span> — review them (answers
-          stay hidden until you Reveal), nudge the difficulty, or add your own. They&apos;re randomized
-          when you host.
+          No questions yet. Set the difficulty, tweak the per-category guidance if you like, then hit{" "}
+          <span className="font-semibold text-cream">Generate questions</span>. Review them (answers
+          stay hidden until you Reveal), regenerate to taste, or add your own.
         </p>
       ) : (
         <div className="mt-4 space-y-4">

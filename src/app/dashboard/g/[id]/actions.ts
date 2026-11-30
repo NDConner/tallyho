@@ -10,6 +10,7 @@ import { regenerateTriviaBank } from "@/lib/trivia/regenerate";
 import { STARTER_POOL, CATEGORY_OF_TOPIC } from "@/lib/trivia/topics";
 import { HOLIDAY_POOL } from "@/lib/trivia/holiday";
 import { aiPoolQuestions } from "@/lib/trivia/ai-pool";
+import { defaultGuidance } from "@/lib/trivia/guidance";
 import { TRIVIA_POINTS } from "@/lib/scoring";
 import { normalize } from "@/lib/match";
 import { shuffle, partition, generateJoinCode } from "@/lib/utils";
@@ -1046,9 +1047,27 @@ export async function setTriviaOnlyCategories(input: {
     }
     if (clean.length >= 12) break;
   }
+  // Preserve each kept category's guidance; seed a dialed-in default for new ones.
+  const { data: cur } = await supabase
+    .from("groups")
+    .select("trivia_categories")
+    .eq("id", input.groupId)
+    .maybeSingle();
+  const existing = new Map<string, string>();
+  if (Array.isArray(cur?.trivia_categories)) {
+    for (const c of cur!.trivia_categories as { name?: string; guidance?: string }[]) {
+      const nm = String(c?.name ?? "").trim().toLowerCase();
+      if (nm) existing.set(nm, typeof c?.guidance === "string" ? c.guidance : "");
+    }
+  }
+  const entries = clean.map((name) => ({
+    name,
+    custom: true,
+    guidance: (existing.get(name.toLowerCase()) || "").trim() || defaultGuidance(name),
+  }));
   await supabase
     .from("groups")
-    .update({ trivia_categories: clean.length ? clean.map((name) => ({ name, custom: true })) : null })
+    .update({ trivia_categories: entries.length ? entries : null })
     .eq("id", input.groupId);
   revalidatePath(`/dashboard/g/${input.groupId}`);
   return { ok: true };
@@ -1079,8 +1098,8 @@ export async function setTriviaPicker(input: {
 export async function generateTriviaPool(input: {
   groupId: string;
   perCategory?: number;
-  difficulty?: number; // 1 (easiest) .. 5 (hardest), default 3
-  guidance?: string; // host comment to steer the AI, e.g. "include Old Testament"
+  difficulty?: number; // 1 (easiest) .. 10 (hardest)
+  guidanceByCategory?: Record<string, string>; // per-category host comments
 }): Promise<{ ok: boolean; added?: number; usedAI?: boolean; error?: string }> {
   if (!input.groupId) return { ok: false, error: "Missing group." };
   const supabase = await createSupabaseServerClient();
@@ -1094,14 +1113,29 @@ export async function generateTriviaPool(input: {
     .select("trivia_categories")
     .eq("id", input.groupId)
     .maybeSingle();
-  const cats = Array.isArray(g?.trivia_categories)
-    ? (g!.trivia_categories as { name?: string }[]).map((c) => String(c?.name ?? "").trim()).filter(Boolean)
+  const rawCats = Array.isArray(g?.trivia_categories)
+    ? (g!.trivia_categories as { name?: string; custom?: boolean; guidance?: string }[])
     : [];
-  if (!cats.length) return { ok: false, error: "Pick at least one category first." };
+  const incoming = input.guidanceByCategory ?? {};
+  // Each category keeps its own guidance: what the host typed (incoming) wins,
+  // else what's stored, else the dialed-in default.
+  const items = rawCats
+    .map((c) => {
+      const name = String(c?.name ?? "").trim();
+      const typed = String(incoming[name] ?? (typeof c?.guidance === "string" ? c.guidance : "")).trim();
+      return { name, custom: Boolean(c?.custom), guidance: typed || defaultGuidance(name) };
+    })
+    .filter((c) => c.name);
+  if (!items.length) return { ok: false, error: "Pick at least one category first." };
+
+  // Persist the guidance into trivia_categories so it sticks and reloads.
+  await supabase
+    .from("groups")
+    .update({ trivia_categories: items.map((it) => ({ name: it.name, custom: it.custom, guidance: it.guidance })) })
+    .eq("id", input.groupId);
 
   const per = Math.max(3, Math.min(30, input.perCategory ?? 12));
-  const difficulty = Math.max(1, Math.min(5, Math.round(input.difficulty ?? 3)));
-  const guidance = (input.guidance ?? "").slice(0, 500);
+  const difficulty = Math.max(1, Math.min(10, Math.round(input.difficulty ?? 5)));
 
   type Row = {
     group_id: string;
@@ -1116,9 +1150,13 @@ export async function generateTriviaPool(input: {
   const rows: Row[] = [];
   let usedAI = false;
 
-  // Prefer AI (honors difficulty + the host's comment); fall back to the curated
-  // pool when there's no API key or the model fails.
-  const ai = await aiPoolQuestions(cats, per, difficulty, guidance);
+  // Prefer AI (honors difficulty + each category's comment); fall back to the
+  // curated pool when there's no API key or the model fails.
+  const ai = await aiPoolQuestions(
+    items.map((it) => ({ name: it.name, guidance: it.guidance })),
+    per,
+    difficulty,
+  );
   if (ai && ai.length) {
     usedAI = true;
     for (const q of ai) {
@@ -1136,8 +1174,8 @@ export async function generateTriviaPool(input: {
   } else {
     const combined = [...HOLIDAY_POOL, ...STARTER_POOL];
     const seen = new Set<string>(); // de-dup by prompt across all categories
-    for (const cat of cats) {
-      const matches = shuffle(combined.filter((q) => q.category.toLowerCase() === cat.toLowerCase()));
+    for (const it of items) {
+      const matches = shuffle(combined.filter((q) => q.category.toLowerCase() === it.name.toLowerCase()));
       let taken = 0;
       for (const q of matches) {
         if (taken >= per) break;
@@ -1147,7 +1185,7 @@ export async function generateTriviaPool(input: {
         rows.push({
           group_id: input.groupId,
           team_id: null,
-          topic: cat,
+          topic: it.name,
           prompt: q.prompt,
           correct_answer: q.answer,
           accepted_variants: q.variants ?? [],

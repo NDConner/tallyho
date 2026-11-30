@@ -31,6 +31,7 @@ import { TriviaPoolManager } from "@/components/TriviaPoolManager";
 import { KnownPlayerAdder } from "@/components/KnownPlayerAdder";
 import { isAnswersLocked, lockReason } from "@/lib/lock";
 import { normalizeFeudSubject } from "@/lib/feud/subjects";
+import { defaultGuidance } from "@/lib/trivia/guidance";
 import { getKnownPlayers } from "@/lib/known-players";
 import type { Group, Member, Team } from "@/lib/types";
 
@@ -382,11 +383,19 @@ export default async function GroupPage({
   // No feud questions, no member fill-out — just categories, a reviewable bank,
   // teams, and host. (feud_ratio 0 = trivia only.)
   if (gameFormat.feudRatio === 0) {
-    const triviaCats = Array.isArray((group as unknown as { trivia_categories?: unknown }).trivia_categories)
-      ? (group as unknown as { trivia_categories: { name?: string }[] }).trivia_categories
-          .map((c) => String(c?.name ?? "").trim())
-          .filter(Boolean)
+    const rawTriviaCats = Array.isArray((group as unknown as { trivia_categories?: unknown }).trivia_categories)
+      ? (group as unknown as { trivia_categories: { name?: string; guidance?: string }[] }).trivia_categories
       : [];
+    const triviaCats = rawTriviaCats.map((c) => String(c?.name ?? "").trim()).filter(Boolean);
+    const triviaCatsFull = rawTriviaCats
+      .map((c) => {
+        const name = String(c?.name ?? "").trim();
+        return {
+          name,
+          guidance: (typeof c?.guidance === "string" ? c.guidance : "").trim() || defaultGuidance(name),
+        };
+      })
+      .filter((c) => c.name);
     const { data: poolRows } = await supabase
       .from("trivia_questions")
       .select("id, topic, prompt, correct_answer, accepted_variants")
@@ -521,7 +530,7 @@ export default async function GroupPage({
               shuffled when you host.
             </p>
             <div className="mt-3">
-              <TriviaPoolManager groupId={group.id} questions={poolQuestions} categories={triviaCats} />
+              <TriviaPoolManager groupId={group.id} questions={poolQuestions} categories={triviaCatsFull} />
             </div>
           </section>
 
