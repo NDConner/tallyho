@@ -4,6 +4,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { CATEGORY_LABELS } from "@/lib/brand";
 import { getHostAnalytics } from "@/lib/host-analytics";
 import { isAdmin } from "@/lib/admin";
+import { pollsEnabled } from "@/lib/flags";
 import { seedDemoGroup } from "./actions";
 
 const STATUS_STYLE: Record<string, string> = {
@@ -43,6 +44,7 @@ export default async function DashboardPage() {
 
   const a = await getHostAnalytics(supabase, user.id);
   const canAdmin = isAdmin(user.email);
+  const showPolls = pollsEnabled();
 
   return (
     <div>
@@ -58,6 +60,11 @@ export default async function DashboardPage() {
           {canAdmin && (
             <Link href="/admin" className="btn btn-ghost whitespace-nowrap">
               🛡️ Admin
+            </Link>
+          )}
+          {showPolls && (
+            <Link href="/dashboard/polls" className="btn btn-ghost whitespace-nowrap">
+              📊 Polls
             </Link>
           )}
           <Link href="/me" className="btn btn-ghost whitespace-nowrap">
