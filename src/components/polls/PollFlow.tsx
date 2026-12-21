@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { PollResults } from "./PollResults";
+import { ResultsExperience } from "./results/ResultsExperience";
 import type { PollPublicSummary } from "@/lib/polls/analytics-types";
 import type { DemographicRequest, PollOption, PollQuestionType } from "@/lib/polls/types";
 import { POLL_AGE_RANGES, POLL_GENDERS } from "@/lib/polls/demographics";
@@ -228,7 +228,7 @@ export function PollFlow({ slug, source, baseUrl }: { slug: string; source: stri
         {summary ? (
           <div className="mt-6">
             <h2 className="mb-3 font-display text-lg font-bold">How everyone answered</h2>
-            <PollResults summary={summary} />
+            <ResultsExperience summary={summary} />
           </div>
         ) : (
           <p className="mt-6 text-center text-sm text-cream/50">The creator will share results.</p>
