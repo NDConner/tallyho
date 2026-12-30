@@ -67,6 +67,11 @@ export default async function DashboardPage() {
               📊 Polls
             </Link>
           )}
+          {showPolls && (
+            <Link href="/dashboard/audiences" className="btn btn-ghost whitespace-nowrap">
+              👥 Audiences
+            </Link>
+          )}
           <Link href="/me" className="btn btn-ghost whitespace-nowrap">
             🏠 Your home
           </Link>

@@ -13,6 +13,11 @@ export type GroupCategory =
   | "general"
   | "custom";
 export type TeamAssignment = "random" | "admin";
+// Audience reframe (migration 0011)
+export type AudienceVisibility = "private" | "unlisted" | "public";
+export type AudienceAdminMode = "owner" | "all_members";
+export type AudienceJoinPolicy = "open" | "approval" | "closed";
+export type MemberJoinedVia = "seeded" | "link" | "import";
 export type FeudQuestionType =
   | "pick_person"
   | "likelihood"
@@ -47,6 +52,15 @@ export interface Group {
   scheduled_time: string | null;
   answer_deadline: string | null;
   trivia_categories: { name: string; custom: boolean }[] | null;
+  // Member accounts (migration 0005)
+  require_member_login?: boolean;
+  // Audience reframe (migration 0011) — optional so existing game code is unaffected.
+  description?: string | null;
+  visibility?: AudienceVisibility;
+  admin_mode?: AudienceAdminMode;
+  join_policy?: AudienceJoinPolicy;
+  allow_guests?: boolean;
+  settings?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
@@ -71,6 +85,13 @@ export interface Member {
   is_playing: boolean; // false = "answer-only" guest (pickable, but not at game night)
   team_id: string | null;
   avatar_seed: string | null;
+  // Member accounts (0005) + audience self-join (0011) — optional for back-compat.
+  user_id?: string | null;
+  joined_via?: MemberJoinedVia;
+  is_guest?: boolean;
+  is_admin?: boolean;
+  device_token?: string | null;
+  joined_at?: string | null;
   created_at: string;
 }
 
