@@ -6,6 +6,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { markNotificationsRead } from "./actions";
 import { ProfileForm } from "@/components/ProfileForm";
+import { AccountMenu } from "@/components/AccountMenu";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Your home — Tallyho" };
@@ -133,12 +134,10 @@ export default async function MePage() {
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-8">
       <div className="mb-6 flex items-center justify-between gap-3">
-        <Link href="/" aria-label="Tallyho home">
+        <Link href="/me" aria-label="Tallyho home">
           <Wordmark size="sm" />
         </Link>
-        <form action="/auth/signout" method="post">
-          <button className="text-xs text-cream/50 underline hover:text-cream">Sign out</button>
-        </form>
+        <AccountMenu email={user.email ?? null} />
       </div>
 
       <h1 className="font-display text-3xl font-black">Your home</h1>
@@ -298,7 +297,7 @@ export default async function MePage() {
       </section>
 
       {/* demographic profile (optional) */}
-      <details className="card mt-8 p-5 [&_summary::-webkit-details-marker]:hidden">
+      <details id="profile" className="card mt-8 scroll-mt-24 p-5 [&_summary::-webkit-details-marker]:hidden" open>
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
           <h2 className="font-display text-lg font-bold">🧬 Your profile</h2>
           <span className="chip cursor-pointer text-xs">{prof ? "Edit" : "Add details"}</span>

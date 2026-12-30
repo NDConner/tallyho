@@ -5,7 +5,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { buildPollCreatorAnalytics } from "@/lib/polls/analytics";
 import { CrossTabView } from "@/components/polls/CrossTabView";
 import { ExportButton } from "@/components/polls/ExportButton";
-import { PollResults } from "@/components/polls/PollResults";
+import { ResultsExperience } from "@/components/polls/results/ResultsExperience";
 import type { PollPublicSummary } from "@/lib/polls/analytics-types";
 
 export const dynamic = "force-dynamic";
@@ -71,7 +71,7 @@ export default async function PollAnalyticsPage({ params }: { params: Promise<{ 
 
       <h2 className="mt-8 mb-3 font-display text-xl font-bold">Overall results</h2>
       {analytics.totalResponses > 0 ? (
-        <PollResults summary={summary} />
+        <ResultsExperience summary={summary} defaultLevel="lively" />
       ) : (
         <p className="text-sm text-cream/50">No responses yet. Share the poll to start collecting.</p>
       )}
