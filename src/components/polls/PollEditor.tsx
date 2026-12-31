@@ -7,20 +7,24 @@ import {
   deleteQuestion,
   reorderQuestions,
   setPollStatus,
+  setQuestionStatus,
   updatePoll,
   updateQuestion,
   suggestQuestions,
   type SuggestedQuestion,
 } from "@/app/dashboard/polls/actions";
-import { POLL_QUESTION_TYPES, questionHasOptions } from "@/lib/polls/questions";
+import { POLL_QUESTION_TYPES, POLL_TYPES, pollTypeMeta, questionHasOptions } from "@/lib/polls/questions";
+import { questionLifecycle, type QuestionLifecycle } from "@/lib/polls/lock";
 import { DEMOGRAPHIC_FIELDS } from "@/lib/polls/demographics";
 import type {
   DemographicField,
   DemographicRequest,
   PollOption,
+  PollQuestionStatus,
   PollQuestionType,
   PollResultVisibility,
   PollStatus,
+  PollType,
 } from "@/lib/polls/types";
 
 export interface EditorPoll {
@@ -28,6 +32,7 @@ export interface EditorPoll {
   title: string;
   description: string | null;
   status: PollStatus;
+  poll_type: PollType;
   result_visibility: PollResultVisibility;
   require_account: boolean;
   collect_demographics: DemographicRequest[];
@@ -39,9 +44,36 @@ export interface EditorQuestion {
   options: PollOption[] | null;
   required: boolean;
   position: number;
+  status: PollQuestionStatus;
+  opens_at: string | null;
+  closes_at: string | null;
 }
 
 const TYPE_LABEL = new Map(POLL_QUESTION_TYPES.map((t) => [t.type, t.label]));
+
+// ---- date helpers ----------------------------------------------------------
+function isoToLocalInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fmtWhen(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d.getTime())
+    ? ""
+    : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+const LIFECYCLE: Record<QuestionLifecycle, { label: string; cls: string }> = {
+  open: { label: "● Collecting", cls: "text-green" },
+  closed: { label: "■ Closed", cls: "text-cream/50" },
+  draft: { label: "○ Draft", cls: "text-cream/40" },
+  scheduled: { label: "◷ Scheduled", cls: "text-cyan" },
+  ended: { label: "■ Window ended", cls: "text-cream/50" },
+};
 
 export function PollEditor({ poll, questions }: { poll: EditorPoll; questions: EditorQuestion[] }) {
   const router = useRouter();
@@ -56,7 +88,7 @@ export function PollEditor({ poll, questions }: { poll: EditorPoll; questions: E
   );
 }
 
-// ---- Status ----------------------------------------------------------------
+// ---- Status (poll container) -----------------------------------------------
 function StatusBar({ poll, onChange }: { poll: EditorPoll; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   async function go(status: PollStatus) {
@@ -69,7 +101,7 @@ function StatusBar({ poll, onChange }: { poll: EditorPoll; onChange: () => void 
     <section className="card p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <span className="label">Status</span>
+          <span className="label">Poll status</span>
           <p className="mt-0.5 font-display text-xl font-bold capitalize">{poll.status}</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -80,7 +112,7 @@ function StatusBar({ poll, onChange }: { poll: EditorPoll; onChange: () => void 
           )}
           {poll.status === "open" && (
             <button disabled={busy} onClick={() => go("closed")} className="btn btn-primary text-sm">
-              Close poll
+              Close whole poll
             </button>
           )}
           {poll.status === "closed" && (
@@ -97,11 +129,11 @@ function StatusBar({ poll, onChange }: { poll: EditorPoll; onChange: () => void 
       </div>
       <p className="mt-3 text-xs text-cream/50">
         {poll.status === "open"
-          ? "Live — anyone with the link can answer. Share it below."
+          ? "Live — the link works and every question marked Collecting is taking answers. Open and close each question below on its own schedule."
           : poll.status === "draft"
-            ? "Draft — not answerable yet. Add your questions, then open it."
+            ? "Draft — nothing is answerable yet. Add your questions, then open the poll."
             : poll.status === "closed"
-              ? "Closed — no new responses. Results are still available."
+              ? "Closed — no question is collecting. Results are still available. Reopen to resume."
               : "Archived."}
       </p>
     </section>
@@ -137,6 +169,8 @@ function SettingsSection({ poll, onChange }: { poll: EditorPoll; onChange: () =>
     onChange();
   }
 
+  const typeMeta = pollTypeMeta(poll.poll_type);
+
   return (
     <section className="card p-5">
       <h2 className="font-display text-lg font-bold">Settings</h2>
@@ -150,6 +184,13 @@ function SettingsSection({ poll, onChange }: { poll: EditorPoll; onChange: () =>
           <span className="label">Description</span>
           <textarea className="input mt-1 min-h-16" value={desc} onChange={(e) => { setDesc(e.target.value); setSaved(false); }} maxLength={1000} />
         </label>
+
+        <div className="block sm:col-span-2">
+          <span className="label">Type</span>
+          <p className="mt-1 text-sm text-cream/70">
+            {typeMeta.emoji} {typeMeta.label} <span className="text-cream/40">· {typeMeta.hint}</span>
+          </p>
+        </div>
 
         <label className="block">
           <span className="label">Who sees results</span>
@@ -201,6 +242,7 @@ function SettingsSection({ poll, onChange }: { poll: EditorPoll; onChange: () =>
 // ---- Questions -------------------------------------------------------------
 function QuestionsSection({ pollId, questions, onChange }: { pollId: string; questions: EditorQuestion[]; onChange: () => void }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   async function move(idx: number, dir: -1 | 1) {
     const next = [...questions];
@@ -211,12 +253,23 @@ function QuestionsSection({ pollId, questions, onChange }: { pollId: string; que
     onChange();
   }
 
+  async function toggleStatus(q: EditorQuestion) {
+    setBusyId(q.id);
+    await setQuestionStatus(q.id, q.status === "open" ? "closed" : "open");
+    setBusyId(null);
+    onChange();
+  }
+
   return (
     <section>
       <div className="flex items-center justify-between">
         <h2 className="font-display text-lg font-bold">Questions</h2>
         <span className="text-sm text-cream/50">{questions.length}</span>
       </div>
+      <p className="mt-1 text-xs text-cream/50">
+        A poll is a living container — add questions over time. Each one opens and closes on its own schedule, so you can
+        close one question and add another a week later.
+      </p>
 
       <div className="mt-3 space-y-2">
         {questions.map((q, i) =>
@@ -231,38 +284,60 @@ function QuestionsSection({ pollId, questions, onChange }: { pollId: string; que
               }}
             />
           ) : (
-            <div key={q.id} className="card flex items-start justify-between gap-3 p-4">
-              <div className="min-w-0">
-                <p className="font-medium">
-                  <span className="mr-1.5 text-cream/40">{i + 1}.</span>
-                  {q.prompt}
-                  {q.required && <span className="ml-1 text-magenta">*</span>}
-                </p>
-                <p className="mt-1 text-xs text-cream/50">
-                  {TYPE_LABEL.get(q.type) ?? q.type}
-                  {q.options && q.options.length ? ` · ${q.options.map((o) => o.label).join(", ")}` : ""}
-                </p>
+            <div key={q.id} className="card p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-medium">
+                    <span className="mr-1.5 text-cream/40">{i + 1}.</span>
+                    {q.prompt}
+                    {q.required && <span className="ml-1 text-magenta">*</span>}
+                  </p>
+                  <p className="mt-1 text-xs text-cream/50">
+                    {TYPE_LABEL.get(q.type) ?? q.type}
+                    {q.options && q.options.length ? ` · ${q.options.map((o) => o.label).join(", ")}` : ""}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1 text-sm">
+                  <button onClick={() => move(i, -1)} className="btn btn-ghost px-2" aria-label="Move up">
+                    ↑
+                  </button>
+                  <button onClick={() => move(i, 1)} className="btn btn-ghost px-2" aria-label="Move down">
+                    ↓
+                  </button>
+                  <button onClick={() => setEditing(q.id)} className="btn btn-ghost px-2">
+                    Edit
+                  </button>
+                  <button
+                    onClick={async () => {
+                      if (confirm("Delete this question?")) {
+                        await deleteQuestion(q.id);
+                        onChange();
+                      }
+                    }}
+                    className="btn btn-ghost px-2 text-magenta"
+                  >
+                    ✕
+                  </button>
+                </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1 text-sm">
-                <button onClick={() => move(i, -1)} className="btn btn-ghost px-2" aria-label="Move up">
-                  ↑
-                </button>
-                <button onClick={() => move(i, 1)} className="btn btn-ghost px-2" aria-label="Move down">
-                  ↓
-                </button>
-                <button onClick={() => setEditing(q.id)} className="btn btn-ghost px-2">
-                  Edit
-                </button>
+
+              {/* Per-question lifecycle row */}
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-white/5 pt-3 text-xs">
+                <QuestionBadge q={q} />
+                {q.opens_at && questionLifecycle(q) === "scheduled" && (
+                  <span className="text-cream/50">opens {fmtWhen(q.opens_at)}</span>
+                )}
+                {q.closes_at && (
+                  <span className="text-cream/50">
+                    {questionLifecycle(q) === "ended" ? "closed" : "auto-closes"} {fmtWhen(q.closes_at)}
+                  </span>
+                )}
                 <button
-                  onClick={async () => {
-                    if (confirm("Delete this question?")) {
-                      await deleteQuestion(q.id);
-                      onChange();
-                    }
-                  }}
-                  className="btn btn-ghost px-2 text-magenta"
+                  disabled={busyId === q.id}
+                  onClick={() => toggleStatus(q)}
+                  className="btn btn-ghost ml-auto px-3 py-1 text-xs"
                 >
-                  ✕
+                  {q.status === "open" ? "Close responses" : "Open responses"}
                 </button>
               </div>
             </div>
@@ -274,6 +349,12 @@ function QuestionsSection({ pollId, questions, onChange }: { pollId: string; que
       <AiSuggest pollId={pollId} onAdded={onChange} />
     </section>
   );
+}
+
+function QuestionBadge({ q }: { q: EditorQuestion }) {
+  const life = questionLifecycle(q);
+  const meta = LIFECYCLE[life];
+  return <span className={`font-semibold ${meta.cls}`}>{meta.label}</span>;
 }
 
 function OptionsEditor({ options, setOptions }: { options: PollOption[]; setOptions: (o: PollOption[]) => void }) {
@@ -305,6 +386,9 @@ function QuestionEditor({ initial, onCancel, onSaved }: { initial: EditorQuestio
   const [type, setType] = useState<PollQuestionType>(initial.type);
   const [options, setOptions] = useState<PollOption[]>(initial.options ?? [{ key: "", label: "" }, { key: "", label: "" }]);
   const [required, setRequired] = useState(initial.required);
+  const [status, setStatus] = useState<PollQuestionStatus>(initial.status);
+  const [closesAt, setClosesAt] = useState<string>(isoToLocalInput(initial.closes_at));
+  const [opensAt, setOpensAt] = useState<string>(isoToLocalInput(initial.opens_at));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const hasOptions = questionHasOptions(type);
@@ -316,6 +400,9 @@ function QuestionEditor({ initial, onCancel, onSaved }: { initial: EditorQuestio
       prompt,
       type,
       required,
+      status,
+      opens_at: opensAt || null,
+      closes_at: closesAt || null,
       options: hasOptions ? options.filter((o) => o.label.trim()) : undefined,
     });
     setBusy(false);
@@ -347,6 +434,26 @@ function QuestionEditor({ initial, onCancel, onSaved }: { initial: EditorQuestio
         </label>
       </div>
       {hasOptions && <OptionsEditor options={options} setOptions={setOptions} />}
+
+      <div className="grid gap-3 border-t border-white/5 pt-3 sm:grid-cols-3">
+        <label className="block">
+          <span className="label">Status</span>
+          <select className="input mt-1" value={status} onChange={(e) => setStatus(e.target.value as PollQuestionStatus)}>
+            <option value="open">Collecting</option>
+            <option value="draft">Draft (hidden)</option>
+            <option value="closed">Closed</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="label">Open at <span className="text-cream/40">(optional)</span></span>
+          <input type="datetime-local" className="input mt-1" value={opensAt} onChange={(e) => setOpensAt(e.target.value)} />
+        </label>
+        <label className="block">
+          <span className="label">Auto-close at <span className="text-cream/40">(optional)</span></span>
+          <input type="datetime-local" className="input mt-1" value={closesAt} onChange={(e) => setClosesAt(e.target.value)} />
+        </label>
+      </div>
+
       {err && <p className="text-sm text-magenta">{err}</p>}
       <div className="flex gap-2">
         <button onClick={save} disabled={busy} className="btn btn-primary text-sm">
@@ -365,6 +472,7 @@ function AddQuestion({ pollId, onAdded }: { pollId: string; onAdded: () => void 
   const [prompt, setPrompt] = useState("");
   const [type, setType] = useState<PollQuestionType>("single_select");
   const [options, setOptions] = useState<PollOption[]>([{ key: "", label: "" }, { key: "", label: "" }]);
+  const [closesAt, setClosesAt] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const hasOptions = questionHasOptions(type);
@@ -373,13 +481,20 @@ function AddQuestion({ pollId, onAdded }: { pollId: string; onAdded: () => void 
     setPrompt("");
     setType("single_select");
     setOptions([{ key: "", label: "" }, { key: "", label: "" }]);
+    setClosesAt("");
     setErr(null);
   }
 
   async function add() {
     setBusy(true);
     setErr(null);
-    const res = await addQuestion(pollId, { prompt, type, options: hasOptions ? options.filter((o) => o.label.trim()) : undefined });
+    const res = await addQuestion(pollId, {
+      prompt,
+      type,
+      options: hasOptions ? options.filter((o) => o.label.trim()) : undefined,
+      status: "open",
+      closes_at: closesAt || null,
+    });
     setBusy(false);
     if (res.ok) {
       reset();
@@ -419,6 +534,10 @@ function AddQuestion({ pollId, onAdded }: { pollId: string; onAdded: () => void 
         </select>
       </div>
       {hasOptions && <OptionsEditor options={options} setOptions={setOptions} />}
+      <label className="block">
+        <span className="label">Auto-close at <span className="text-cream/40">(optional — leave blank to close it yourself)</span></span>
+        <input type="datetime-local" className="input mt-1" value={closesAt} onChange={(e) => setClosesAt(e.target.value)} />
+      </label>
       {err && <p className="text-sm text-magenta">{err}</p>}
       <div className="flex gap-2">
         <button onClick={add} disabled={busy || !prompt.trim()} className="btn btn-primary text-sm">
@@ -448,7 +567,7 @@ function AiSuggest({ pollId, onAdded }: { pollId: string; onAdded: () => void })
   }
 
   async function addOne(s: SuggestedQuestion) {
-    await addQuestion(pollId, { prompt: s.prompt, type: s.type, options: s.options?.map((label) => ({ label })) });
+    await addQuestion(pollId, { prompt: s.prompt, type: s.type, options: s.options?.map((label) => ({ label })), status: "open" });
     setSuggestions((prev) => prev.filter((x) => x !== s));
     onAdded();
   }

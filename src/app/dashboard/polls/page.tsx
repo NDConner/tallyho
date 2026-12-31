@@ -2,6 +2,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { pollsEnabled } from "@/lib/flags";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { pollTypeMeta } from "@/lib/polls/questions";
+import type { PollType } from "@/lib/polls/types";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +29,7 @@ export default async function PollsListPage() {
 
   const { data: polls } = await supabase
     .from("polls")
-    .select("id, title, status, slug, result_visibility, created_at")
+    .select("id, title, status, poll_type, slug, result_visibility, created_at")
     .eq("created_by", user.id)
     .order("created_at", { ascending: false });
 
@@ -82,7 +84,10 @@ export default async function PollsListPage() {
             return (
               <Link key={p.id} href={`/dashboard/polls/${p.id}`} className="card flex flex-col p-5 transition hover:border-white/25">
                 <div className="flex items-start justify-between gap-2">
-                  <h3 className="font-display text-lg font-bold">{p.title}</h3>
+                  <h3 className="font-display text-lg font-bold">
+                    <span className="mr-1">{pollTypeMeta(p.poll_type as PollType | undefined).emoji}</span>
+                    {p.title}
+                  </h3>
                   <span className={`chip cursor-default border text-xs ${STATUS_CHIP[p.status] ?? STATUS_CHIP.draft}`}>{p.status}</span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-cream/60">

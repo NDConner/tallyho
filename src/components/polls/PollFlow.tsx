@@ -22,6 +22,7 @@ interface ClientPoll {
   description: string | null;
   slug: string;
   open: boolean;
+  anyOpen: boolean;
   closedReason: string;
   resultVisibility: string;
   requireAccount: boolean;
@@ -123,6 +124,12 @@ export function PollFlow({ slug, source, baseUrl }: { slug: string; source: stri
       setQuestions(r.questions ?? []);
       if (!r.poll.open) {
         setErr(CLOSED_COPY[r.poll.closedReason] ?? "This poll is closed.");
+        setPhase("closed");
+        return;
+      }
+      if (!r.poll.anyOpen) {
+        // The container is open but has no question accepting answers right now.
+        setErr("No open questions right now — check back soon!");
         setPhase("closed");
         return;
       }

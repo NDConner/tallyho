@@ -1,6 +1,6 @@
 // Pure view types for poll results/analytics, so client components can import
 // them without pulling in the server-only analytics module.
-import type { PollQuestionType } from "./types";
+import type { PollQuestionStatus, PollQuestionType } from "./types";
 
 export interface SummaryBucket {
   key: string | null;
@@ -17,6 +17,10 @@ export interface PublicQuestion {
   buckets: SummaryBucket[];
   topLabel: string | null;
   npsScore: number | null;
+  // 0012 — per-question lifecycle (optional; present on creator analytics).
+  status?: PollQuestionStatus;
+  opensAt?: string | null;
+  closesAt?: string | null;
 }
 
 export interface PollPublicSummary {

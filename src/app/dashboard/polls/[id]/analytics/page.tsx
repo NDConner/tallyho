@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { pollsEnabled } from "@/lib/flags";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { buildPollCreatorAnalytics } from "@/lib/polls/analytics";
+import { questionLifecycle, type QuestionLifecycle } from "@/lib/polls/lock";
 import { CrossTabView } from "@/components/polls/CrossTabView";
 import { ExportButton } from "@/components/polls/ExportButton";
 import { ResultsExperience } from "@/components/polls/results/ResultsExperience";
@@ -18,6 +19,14 @@ function Stat({ value, label }: { value: number | string; label: string }) {
     </div>
   );
 }
+
+const LIFE: Record<QuestionLifecycle, { label: string; cls: string }> = {
+  open: { label: "● Collecting", cls: "text-green" },
+  closed: { label: "■ Closed", cls: "text-cream/50" },
+  draft: { label: "○ Draft", cls: "text-cream/40" },
+  scheduled: { label: "◷ Scheduled", cls: "text-cyan" },
+  ended: { label: "■ Window ended", cls: "text-cream/50" },
+};
 
 export default async function PollAnalyticsPage({ params }: { params: Promise<{ id: string }> }) {
   if (!pollsEnabled()) notFound();
@@ -68,6 +77,35 @@ export default async function PollAnalyticsPage({ params }: { params: Promise<{ 
           {analytics.byChannel.map((c) => `${c.source} (${c.count})`).join(" · ")}
         </p>
       )}
+
+      <h2 className="mt-8 mb-3 font-display text-xl font-bold">By question</h2>
+      <div className="space-y-2">
+        {analytics.questions.map((q, i) => {
+          const life = questionLifecycle({ status: q.status, opens_at: q.opensAt, closes_at: q.closesAt });
+          const meta = LIFE[life];
+          return (
+            <div key={q.id} className="card flex flex-wrap items-center justify-between gap-x-4 gap-y-1 p-4">
+              <div className="min-w-0">
+                <p className="font-medium">
+                  <span className="mr-1.5 text-cream/40">{i + 1}.</span>
+                  {q.prompt}
+                </p>
+                {q.topLabel && (
+                  <p className="mt-0.5 text-xs text-cream/50">
+                    Top answer: <span className="text-cream/80">{q.topLabel}</span>
+                  </p>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-4 text-xs">
+                <span className={`font-semibold ${meta.cls}`}>{meta.label}</span>
+                <span className="tabular-nums text-cream/60">
+                  {q.responseCount} {q.responseCount === 1 ? "answer" : "answers"}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
 
       <h2 className="mt-8 mb-3 font-display text-xl font-bold">Overall results</h2>
       {analytics.totalResponses > 0 ? (

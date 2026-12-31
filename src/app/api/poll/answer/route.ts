@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { DEVICE_COOKIE, authorizeRespondent, currentUserId } from "@/lib/polls/poll";
+import { isQuestionOpen } from "@/lib/polls/lock";
 import { buildAnswerRow, type AnswerInput } from "@/lib/polls/questions";
 
 export const runtime = "nodejs";
@@ -21,6 +22,10 @@ export async function POST(req: Request) {
 
   const q = questions.find((x) => x.id === questionId);
   if (!q) return NextResponse.json({ ok: false, error: "Unknown question." }, { status: 400 });
+  // Per-question lifecycle gate: the poll may be open but this question closed.
+  if (!isQuestionOpen(poll, q)) {
+    return NextResponse.json({ ok: false, error: "This question has closed." }, { status: 423 });
+  }
 
   const built = buildAnswerRow(q.type, q.options, (answer ?? {}) as AnswerInput);
   if ("error" in built) return NextResponse.json({ ok: false, error: built.error }, { status: 400 });

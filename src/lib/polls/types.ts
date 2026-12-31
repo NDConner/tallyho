@@ -5,6 +5,12 @@ export type PollStatus = "draft" | "open" | "closed" | "archived";
 export type PollAudienceType = "public_link" | "private_group" | "segment";
 export type PollResultVisibility = "creator_only" | "after_answer" | "public";
 
+/** A poll's theme — drives browse / For-You / business framing. */
+export type PollType = "fun" | "informational" | "travel" | "consumer";
+
+/** A single question's own lifecycle, independent of the other questions. */
+export type PollQuestionStatus = "draft" | "open" | "closed";
+
 export type PollQuestionType =
   | "single_select"
   | "multi_select"
@@ -32,6 +38,7 @@ export interface Poll {
   description: string | null;
   slug: string;
   status: PollStatus;
+  poll_type?: PollType; // 0012 (default 'fun'); optional until the migration is applied
   audience_type: PollAudienceType;
   group_id: string | null;
   result_visibility: PollResultVisibility;
@@ -56,6 +63,10 @@ export interface PollQuestion {
   options: PollOption[] | null;
   position: number;
   required: boolean;
+  // 0012 — per-question lifecycle (optional until the migration is applied).
+  status?: PollQuestionStatus;
+  opens_at?: string | null;
+  closes_at?: string | null;
   created_at: string;
   updated_at: string;
 }

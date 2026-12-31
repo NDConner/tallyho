@@ -186,6 +186,9 @@ export function summarize(data: Loaded): PollPublicSummary {
       buckets,
       topLabel: topLabel(buckets),
       npsScore: q.type === "nps" ? npsScore(ans) : null,
+      status: q.status,
+      opensAt: q.opens_at ?? null,
+      closesAt: q.closes_at ?? null,
     };
   });
   return {
@@ -213,6 +216,9 @@ export function analyze(data: Loaded): PollCreatorAnalytics {
       buckets,
       topLabel: topLabel(buckets),
       npsScore: q.type === "nps" ? npsScore(ans) : null,
+      status: q.status,
+      opensAt: q.opens_at ?? null,
+      closesAt: q.closes_at ?? null,
       openText:
         q.type === "open_text"
           ? [...groupBy(ans, (a) => a.value_bucket || normalize(a.raw_answer ?? "")).entries()]

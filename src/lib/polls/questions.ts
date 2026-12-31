@@ -1,7 +1,19 @@
 // Poll question-type metadata + the answer-row builder (raw value + the faceted
 // `value_bucket`/`option_keys` used for pivoting). Pure / client-safe.
 import { normalize } from "@/lib/match";
-import type { PollOption, PollQuestionType } from "./types";
+import type { PollOption, PollQuestionType, PollType } from "./types";
+
+/** Poll themes (0012). Drives the create picker + browse/For-You framing. */
+export const POLL_TYPES: { type: PollType; label: string; emoji: string; hint: string }[] = [
+  { type: "fun", label: "Fun", emoji: "🎉", hint: "Friends, vibes, hot takes" },
+  { type: "informational", label: "Informational", emoji: "📊", hint: "Learn what people think" },
+  { type: "travel", label: "Travel", emoji: "✈️", hint: "Trips, places, plans" },
+  { type: "consumer", label: "Consumer", emoji: "🛍️", hint: "Products, brands, buying" },
+];
+
+export function pollTypeMeta(type: PollType | undefined | null) {
+  return POLL_TYPES.find((t) => t.type === type) ?? POLL_TYPES[0];
+}
 
 export const POLL_QUESTION_TYPES: {
   type: PollQuestionType;

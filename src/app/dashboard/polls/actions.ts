@@ -7,9 +7,11 @@ import { generateJSON, hasAI } from "@/lib/ai/anthropic";
 import { questionHasOptions } from "@/lib/polls/questions";
 import type {
   DemographicRequest,
+  PollQuestionStatus,
   PollQuestionType,
   PollResultVisibility,
   PollStatus,
+  PollType,
 } from "@/lib/polls/types";
 
 // Creator actions. All writes go through the RLS server client (the host's
@@ -38,7 +40,11 @@ function normalizeOptions(options: OptionInput[] | undefined | null): { key: str
 
 export type CreatePollResult = { ok: true; pollId: string; slug: string } | { ok: false; error: string };
 
-export async function createPoll(input: { title: string; description?: string }): Promise<CreatePollResult> {
+export async function createPoll(input: {
+  title: string;
+  description?: string;
+  poll_type?: PollType;
+}): Promise<CreatePollResult> {
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -47,6 +53,10 @@ export async function createPoll(input: { title: string; description?: string })
 
   const title = (input.title ?? "").trim();
   if (!title) return { ok: false, error: "Give your poll a title." };
+  const allowedTypes: PollType[] = ["fun", "informational", "travel", "consumer"];
+  const pollType: PollType = allowedTypes.includes(input.poll_type as PollType)
+    ? (input.poll_type as PollType)
+    : "fun";
 
   for (let attempt = 0; attempt < 6; attempt++) {
     const slug = generatePollSlug(22);
@@ -58,6 +68,7 @@ export async function createPoll(input: { title: string; description?: string })
         description: (input.description ?? "").trim().slice(0, 1000) || null,
         slug,
         status: "draft",
+        poll_type: pollType,
         audience_type: "public_link",
         result_visibility: "after_answer",
       })
@@ -120,9 +131,24 @@ export async function setPollStatus(pollId: string, status: PollStatus): Promise
   return { ok: true };
 }
 
+/** Normalize a datetime-local / ISO string to a stored value, or null. */
+function cleanTimestamp(v: string | null | undefined): string | null {
+  const s = (v ?? "").trim();
+  if (!s) return null;
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 export async function addQuestion(
   pollId: string,
-  input: { prompt: string; type: PollQuestionType; options?: OptionInput[] },
+  input: {
+    prompt: string;
+    type: PollQuestionType;
+    options?: OptionInput[];
+    status?: PollQuestionStatus;
+    opens_at?: string | null;
+    closes_at?: string | null;
+  },
 ): Promise<{ ok: boolean; questionId?: string; error?: string }> {
   const supabase = await createSupabaseServerClient();
   const prompt = (input.prompt ?? "").trim();
@@ -141,9 +167,23 @@ export async function addQuestion(
     .maybeSingle();
   const position = ((last?.position as number) ?? -1) + 1;
 
+  const allowed: PollQuestionStatus[] = ["draft", "open", "closed"];
+  const status: PollQuestionStatus = allowed.includes(input.status as PollQuestionStatus)
+    ? (input.status as PollQuestionStatus)
+    : "open";
+
   const { data, error } = await supabase
     .from("poll_questions")
-    .insert({ poll_id: pollId, prompt: prompt.slice(0, 500), type: input.type, options, position })
+    .insert({
+      poll_id: pollId,
+      prompt: prompt.slice(0, 500),
+      type: input.type,
+      options,
+      position,
+      status,
+      opens_at: cleanTimestamp(input.opens_at),
+      closes_at: cleanTimestamp(input.closes_at),
+    })
     .select("id")
     .single();
   if (error) return { ok: false, error: error.message };
@@ -151,15 +191,40 @@ export async function addQuestion(
   return { ok: true, questionId: data.id };
 }
 
+/** One-click open/close for a single question (the "poll group" lifecycle). */
+export async function setQuestionStatus(
+  questionId: string,
+  status: PollQuestionStatus,
+): Promise<{ ok: boolean; error?: string }> {
+  const supabase = await createSupabaseServerClient();
+  const row: Record<string, unknown> = { status };
+  // Manually reopening a question clears a stale close time so it doesn't re-close instantly.
+  if (status === "open") row.closes_at = null;
+  const { error } = await supabase.from("poll_questions").update(row).eq("id", questionId);
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
 export async function updateQuestion(
   questionId: string,
-  patch: { prompt?: string; type?: PollQuestionType; options?: OptionInput[]; required?: boolean },
+  patch: {
+    prompt?: string;
+    type?: PollQuestionType;
+    options?: OptionInput[];
+    required?: boolean;
+    status?: PollQuestionStatus;
+    opens_at?: string | null;
+    closes_at?: string | null;
+  },
 ): Promise<{ ok: boolean; error?: string }> {
   const supabase = await createSupabaseServerClient();
   const row: Record<string, unknown> = {};
   if (patch.prompt !== undefined) row.prompt = patch.prompt.trim().slice(0, 500);
   if (patch.type !== undefined) row.type = patch.type;
   if (patch.required !== undefined) row.required = patch.required;
+  if (patch.status !== undefined) row.status = patch.status;
+  if (patch.opens_at !== undefined) row.opens_at = cleanTimestamp(patch.opens_at);
+  if (patch.closes_at !== undefined) row.closes_at = cleanTimestamp(patch.closes_at);
   if (patch.options !== undefined) {
     const type = patch.type;
     row.options = type && !questionHasOptions(type) ? null : normalizeOptions(patch.options);

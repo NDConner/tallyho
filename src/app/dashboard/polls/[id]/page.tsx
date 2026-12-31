@@ -35,6 +35,7 @@ export default async function ManagePollPage({ params }: { params: Promise<{ id:
     title: poll.title,
     description: poll.description,
     status: poll.status,
+    poll_type: poll.poll_type ?? "fun",
     result_visibility: poll.result_visibility,
     require_account: poll.require_account,
     collect_demographics: poll.collect_demographics ?? [],
@@ -46,6 +47,9 @@ export default async function ManagePollPage({ params }: { params: Promise<{ id:
     options: q.options,
     required: q.required,
     position: q.position,
+    status: q.status ?? "open",
+    opens_at: q.opens_at ?? null,
+    closes_at: q.closes_at ?? null,
   }));
 
   return (
